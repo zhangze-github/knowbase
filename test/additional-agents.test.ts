@@ -234,3 +234,77 @@ describe("Cursor / Hermes context lifecycle", () => {
     expect(fs.existsSync(path.join(home, rel))).toBe(false);
   });
 });
+
+describe("Antigravity", () => {
+  const cfg = () => path.join(home, ".gemini/config");
+  const plugin = () => path.join(cfg(), "plugins/knowbase-context");
+  function antigravity() {
+    write(path.join(home, ".gemini/antigravity/installation_id"), "id\n");
+  }
+
+  it("only Antigravity-owned state counts as installation evidence", () => {
+    // Gemini CLI 共用 ~/.gemini；knowbase 自己的产物也不算
+    write(path.join(home, ".gemini/settings.json"), "{}\n");
+    write(path.join(plugin(), "rules/AGENTS.md"), "managed");
+    fs.mkdirSync(path.join(cfg(), "skills"), { recursive: true });
+    expect(skillTargets(home).map(t => t.name)).toEqual(["Claude Code"]);
+    write(path.join(home, ".gemini/antigravity-cli/settings.json"), "{}\n");
+    expect(skillTargets(home).map(t => t.name)).toEqual(["Claude Code", "Antigravity"]);
+  });
+
+  it("distributes team skills to ~/.gemini/config/skills and removes them on uninstall", () => {
+    antigravity();
+    source();
+    expect(syncSkills(kb, home).map(c => [c.tool, c.action])).toEqual([["Claude Code", "created"], ["Antigravity", "created"]]);
+    const file = path.join(cfg(), "skills/org-deploy/SKILL.md");
+    expect(fs.readFileSync(file, "utf8")).toContain("name: org-deploy");
+    fs.rmSync(path.join(home, ".gemini/antigravity"), { recursive: true });
+    expect(uninstallSkills(home).some(r => r.tool === "Antigravity" && r.removed)).toBe(true);
+    expect(fs.existsSync(path.dirname(file))).toBe(false);
+  });
+
+  it("installs an always-on rule plugin, refreshes it periodically and uninstalls cleanly", () => {
+    antigravity();
+    write(path.join(home, ".gemini/GEMINI.md"), "# personal\n");
+    write(path.join(cfg(), "config.json"), '{"userSettings":{"x":1}}\n');
+    const change = syncAgentConfig(kb, home).find(c => c.name === "Antigravity")!;
+    expect(change.action).toBe("created");
+    expect(change.file).toBe(path.join(plugin(), "rules/AGENTS.md"));
+    const rule = fs.readFileSync(change.file, "utf8");
+    expect(rule.startsWith(BLOCK_START)).toBe(true);
+    expect(rule).toContain("team/（1）");
+    expect(JSON.parse(fs.readFileSync(path.join(plugin(), "plugin.json"), "utf8")).name).toBe("knowbase-context");
+    expect(additionalAgentConfigStatus(home).find(s => s.name === "Antigravity")?.state).toContain("已配置");
+    expect(syncAgentConfig(kb, home).find(c => c.name === "Antigravity")?.action).toBe("unchanged");
+    write(path.join(kb, "new/new.md"), "New facts");
+    expect(syncAgentConfig(kb, home, { onlyExisting: true }).find(c => c.name === "Antigravity")?.action).toBe("updated");
+    expect(fs.readFileSync(change.file, "utf8")).toContain("new/（1）");
+    expect(uninstallAgentConfig(home).find(r => r.name === "Antigravity")?.removed).toBe(true);
+    expect(fs.existsSync(plugin())).toBe(false);
+    expect(fs.readFileSync(path.join(home, ".gemini/GEMINI.md"), "utf8")).toBe("# personal\n");
+    expect(fs.readFileSync(path.join(cfg(), "config.json"), "utf8")).toBe('{"userSettings":{"x":1}}\n');
+  });
+
+  it("respects a plugin disabled in Antigravity settings, periodic mode and foreign directories", () => {
+    antigravity();
+    syncAgentConfig(kb, home, { onlyExisting: true });
+    expect(fs.existsSync(plugin())).toBe(false);
+    write(path.join(cfg(), "config.json"), '{"plugins":{"knowbase-context":{"enabled":false}}}');
+    expect(syncAgentConfig(kb, home).find(c => c.name === "Antigravity")?.action).toBe("skipped");
+    expect(fs.existsSync(plugin())).toBe(false);
+    expect(additionalAgentConfigStatus(home).find(s => s.name === "Antigravity")?.state).toContain("关闭");
+    fs.rmSync(path.join(cfg(), "config.json"));
+    write(path.join(plugin(), "plugin.json"), "personal");
+    expect(syncAgentConfig(kb, home).find(c => c.name === "Antigravity")?.action).toBe("skipped");
+    expect(fs.readFileSync(path.join(plugin(), "plugin.json"), "utf8")).toBe("personal");
+  });
+
+  it("does not resurrect a deleted rule during periodic refresh", () => {
+    antigravity();
+    syncAgentConfig(kb, home);
+    const rule = path.join(plugin(), "rules/AGENTS.md");
+    fs.rmSync(rule);
+    syncAgentConfig(kb, home, { onlyExisting: true });
+    expect(fs.existsSync(rule)).toBe(false);
+  });
+});

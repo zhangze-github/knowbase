@@ -14,11 +14,18 @@ function rootFor(t: AdditionalAgentHome): string {
   return t.name === "Cursor" ? path.join(t.dir, "knowbase") : path.join(t.dir, "plugins", PLUGIN);
 }
 
+/** 常驻上下文落地文件；Antigravity 直接用插件的 rules/AGENTS.md（无 frontmatter、恒生效）。 */
+function contextFile(t: AdditionalAgentHome): string {
+  return t.name === "Antigravity" ? path.join(rootFor(t), "rules", "AGENTS.md") : path.join(rootFor(t), "context.md");
+}
+
 function runtimeFilesPresent(t: AdditionalAgentHome): boolean {
   const root = rootFor(t);
   const files = t.name === "Cursor"
     ? ["context.md", "workspace-open.cjs", "plugin/.cursor-plugin/plugin.json", "plugin/rules/knowbase.mdc"]
-    : ["context.md", "__init__.py", "plugin.yaml"];
+    : t.name === "Antigravity"
+      ? ["plugin.json", "rules/AGENTS.md"]
+      : ["context.md", "__init__.py", "plugin.yaml"];
   return files.every(file => {
     try { return fs.statSync(path.join(root, file)).isFile(); } catch { return false; }
   });
@@ -155,12 +162,46 @@ function syncHermes(t: AdditionalAgentHome, block: string, onlyExisting: boolean
   return { ...result, action: previous ? (changed ? "updated" : "unchanged") : "created" };
 }
 
+/**
+ * Antigravity 在 ~/.gemini/config/config.json 的 plugins.<目录名>.enabled 记录用户的开关；
+ * 显式关闭时保留用户选择。文件不存在或无法解析时视为未禁用（该文件归 Antigravity 管，knowbase 不写）。
+ */
+function antigravityPluginDisabled(dir: string): boolean {
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
+    return config?.plugins?.[PLUGIN]?.enabled === false;
+  } catch { return false; }
+}
+
+/**
+ * Antigravity：在全局定制根 ~/.gemini/config/plugins/ 下放一个托管插件，
+ * 其 rules/AGENTS.md 作为常驻规则被合并进每次会话。不碰 ~/.gemini/GEMINI.md
+ * （与 Gemini CLI 共用、属于用户个人文件），卸载只需删掉插件目录。
+ */
+function syncAntigravity(t: AdditionalAgentHome, block: string, onlyExisting: boolean): AgentConfigChange {
+  const root = rootFor(t);
+  const file = contextFile(t);
+  const previous = ownership(root);
+  const result = { name: t.name, file };
+  if (onlyExisting && (!previous || !runtimeFilesPresent(t))) return { ...result, action: "unchanged" };
+  claim(root, previous);
+  if (antigravityPluginDisabled(t.dir)) return { ...result, action: "skipped", reason: "Antigravity 已在设置中关闭 knowbase-context 插件，保留该设置" };
+  let changed = false;
+  const save = (f: string, s: string) => { changed = put(f, s) || changed; };
+  save(path.join(root, MARKER), JSON.stringify({ owner: OWNER }) + "\n");
+  save(path.join(root, "plugin.json"), JSON.stringify({ name: PLUGIN, description: "Organization knowledge context managed by knowbase" }, null, 2) + "\n");
+  save(file, block + "\n");
+  return { ...result, action: previous ? (changed ? "updated" : "unchanged") : "created" };
+}
+
 export function syncAdditionalAgentConfig(block: string, home: string, onlyExisting = false, hermesHome?: string): AgentConfigChange[] {
   return additionalAgentHomes(home, false, hermesHome).map(t => {
     try {
-      return t.name === "Cursor" ? syncCursor(t, block, onlyExisting) : syncHermes(t, block, onlyExisting);
+      return t.name === "Cursor" ? syncCursor(t, block, onlyExisting)
+        : t.name === "Antigravity" ? syncAntigravity(t, block, onlyExisting)
+        : syncHermes(t, block, onlyExisting);
     } catch (e) {
-      return { name: t.name, file: path.join(rootFor(t), "context.md"), action: "skipped", reason: e instanceof Error ? e.message : String(e) };
+      return { name: t.name, file: contextFile(t), action: "skipped", reason: e instanceof Error ? e.message : String(e) };
     }
   });
 }
@@ -169,7 +210,7 @@ export function uninstallAdditionalAgentConfig(home: string, hermesHome?: string
   return additionalAgentHomes(home, true, hermesHome).map(t => {
     const root = rootFor(t);
     const previous = ownership(root);
-    const result = { name: t.name, file: path.join(root, "context.md"), removed: false };
+    const result = { name: t.name, file: contextFile(t), removed: false };
     if (!previous) return result;
     try {
       if (t.name === "Cursor") {
@@ -180,7 +221,7 @@ export function uninstallAdditionalAgentConfig(home: string, hermesHome?: string
           if (hooks.config.hooks.workspaceOpen.length === 0) delete hooks.config.hooks.workspaceOpen;
           put(hooks.file, JSON.stringify(hooks.config, null, 2) + "\n");
         }
-      } else {
+      } else if (t.name === "Hermes") {
         const config = hermesConfig(t.dir);
         if (hermesConfigIsGenerated(t.dir)) {
           fs.rmSync(config.file);
@@ -209,6 +250,9 @@ export function additionalAgentConfigStatus(home = os.homedir(), hermesHome?: st
         const hooks = cursorHooks(t.dir);
         active = !!previous?.command && runtimeExists &&
           !!hooks.config.hooks?.workspaceOpen?.some((h: any) => h?.command === previous.command);
+      } else if (t.name === "Antigravity") {
+        if (antigravityPluginDisabled(t.dir)) return { name: t.name, state: "已在 Antigravity 设置中关闭" };
+        active = !!previous && runtimeExists;
       } else {
         const config = hermesConfig(t.dir);
         if (config.disabled.includes(PLUGIN)) return { name: t.name, state: "已显式禁用" };

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0 (2026-12-14)
+
+- **支持 Antigravity**（App / IDE / `agy` CLI）：检测到安装时，在全局定制根放置托管插件 `~/.gemini/config/plugins/knowbase-context/`，其 `rules/AGENTS.md` 作为常驻规则加载，守护进程刷新、`uninstall` 删除；不改与 Gemini CLI 共用的 `~/.gemini/GEMINI.md`。团队 skills 与内置 skill 分发到 `~/.gemini/config/skills/`。在 Antigravity 设置中关闭插件后保留该选择。`status` 显示 Antigravity 接入状态。
+
 ## 1.4.0 (2026-11-20)
 
 - **支持 OpenCode**：已有全局 `~/.config/opencode/AGENTS.md`时写入知识库托管区块，守护进程刷新、`uninstall` 移除；没有时不新建，以保留 OpenCode 对 `~/.claude/CLAUDE.md` 的回退读取。skills 由 OpenCode 原生扫描 `~/.claude/skills/` 获得，不重复分发。`status` 显示 OpenCode 接入方式。

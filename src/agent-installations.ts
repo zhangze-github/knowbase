@@ -15,7 +15,8 @@ export function hermesConfigIsGenerated(dir: string): boolean {
 }
 
 export interface AdditionalAgentHome {
-  name: "Cursor" | "Hermes";
+  name: "Cursor" | "Hermes" | "Antigravity";
+  /** knowbase 写入的定制根目录（plugins/、skills/ 都在其下）。 */
   dir: string;
 }
 
@@ -35,13 +36,41 @@ export function hermesHomeDir(home = os.homedir(), value = process.env.HERMES_HO
     : path.join(home, ".hermes");
 }
 
+/**
+ * Antigravity 的全局定制根目录。IDE 与 agy CLI 共用 ~/.gemini/config/
+ * （skills/、plugins/、mcp_config.json、config.json 都在这里）。
+ */
+export function antigravityConfigDir(home = os.homedir()): string {
+  return path.join(home, ".gemini", "config");
+}
+
+/**
+ * Antigravity 自己产出的条目，用作安装证据（正向白名单）。~/.gemini/config 只认
+ * Antigravity 自建的文件：knowbase 会在那里建 plugins/ 与 skills/，若以目录存在为准会形成
+ * 「装过一次就永远算已安装」的锁存；
+ * 也不看 ~/.gemini 本身：Gemini CLI 同样使用该目录。
+ */
+function antigravityEvidence(home: string): Array<{ dir: string; markers: string[] }> {
+  return [
+    { dir: path.join(home, ".gemini", "antigravity"), markers: ["installation_id", "antigravity_state.pbtxt", "conversations", "brain"] },
+    { dir: path.join(home, ".gemini", "antigravity-cli"), markers: ["settings.json"] },
+    // 新版统一定制根里由 Antigravity 自建的文件；knowbase 只在这里写 plugins/ 与 skills/，不会产出这些名字
+    { dir: antigravityConfigDir(home), markers: [".migrated", "config.json", "mcp_config.json", "sidecars"] },
+  ];
+}
+
 export function additionalAgentHomes(home: string, includeUninstalled = false, hermesHome?: string): AdditionalAgentHome[] {
-  const candidates: Array<AdditionalAgentHome & { markers: string[] }> = [
-    { name: "Cursor", dir: path.join(home, ".cursor"), markers: ["cli-config.json", "ide_state.json", "extensions", "projects"] },
-    { name: "Hermes", dir: hermesHomeDir(home, hermesHome), markers: ["config.yaml", ".env", "sessions", "state.db"] },
+  const hermesDir = hermesHomeDir(home, hermesHome);
+  const hermesMarkers = ["config.yaml", ".env", "sessions", "state.db"];
+  const candidates: Array<AdditionalAgentHome & { evidence: Array<{ dir: string; markers: string[] }> }> = [
+    { name: "Cursor", dir: path.join(home, ".cursor"), evidence: [{ dir: path.join(home, ".cursor"), markers: ["cli-config.json", "ide_state.json", "extensions", "projects"] }] },
+    { name: "Hermes", dir: hermesDir, evidence: [{
+      dir: hermesDir,
+      markers: hermesConfigIsGenerated(hermesDir) ? hermesMarkers.filter(m => m !== "config.yaml") : hermesMarkers,
+    }] },
+    { name: "Antigravity", dir: antigravityConfigDir(home), evidence: antigravityEvidence(home) },
   ];
   return candidates
-    .filter(t => includeUninstalled || hasInstallMarker(t.dir,
-      t.name === "Hermes" && hermesConfigIsGenerated(t.dir) ? t.markers.filter(m => m !== "config.yaml") : t.markers))
+    .filter(t => includeUninstalled || t.evidence.some(e => hasInstallMarker(e.dir, e.markers)))
     .map(({ name, dir }) => ({ name, dir }));
 }
